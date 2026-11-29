@@ -1,5 +1,8 @@
 server:
   retentionPeriod: 7d
+  env:
+    - name: FRONTEND_PROBE_URL
+      value: http://frontend.default.svc:80/api/health
   persistentVolume:
     size: 1Gi
   scrape:
@@ -17,7 +20,7 @@ server:
             module: [http_204]
           static_configs:
             - targets:
-                - http://frontend.default.svc:80/api/health
+                - "%{FRONTEND_PROBE_URL}"
           relabel_configs:
             - source_labels: [__address__]
               target_label: __param_target
@@ -47,6 +50,13 @@ server:
               target_label: pod
             - source_labels: [__meta_kubernetes_pod_label_app]
               target_label: app
+            - source_labels: [app]
+              regex: web-(v[12])
+              target_label: version
+            - source_labels: [app]
+              regex: web-v[12]
+              target_label: app
+              replacement: web
         - job_name: kubernetes-cadvisor
           scheme: https
           honor_timestamps: false

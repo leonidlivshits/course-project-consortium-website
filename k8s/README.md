@@ -15,6 +15,7 @@ minikube kubectl -- get pods -A
 
 ```bash
 alias kubectl='minikube kubectl --'
+cp -n Backend/.env.example Backend/.env
 docker build -t consortium-backend:k8s2 Backend
 docker build -t consortium-frontend:k8s1 my-app
 minikube image load consortium-backend:k8s2
@@ -28,7 +29,7 @@ kubectl apply -f k8s/postgres-exporter-user.yaml
 kubectl wait --for=condition=complete job/postgres-exporter-user --timeout=180s
 kubectl apply -f k8s/init-db.yaml
 kubectl wait --for=condition=complete job/init-db --timeout=180s
-kubectl apply -f k8s/frontend-nginx.yaml -f k8s/web.yaml -f k8s/frontend.yaml
+kubectl apply -f k8s/frontend-nginx.yaml -f k8s/web/web.yaml -f k8s/frontend.yaml
 kubectl rollout status deployment/web --timeout=180s
 kubectl rollout status deployment/frontend --timeout=180s
 kubectl get pods
@@ -77,7 +78,7 @@ minikube kubectl -- -n monitoring rollout status statefulset/vms-victoria-metric
 minikube kubectl -- -n monitoring get pods,pvc
 docker build -t consortium-backend:k8s2 Backend
 minikube image load consortium-backend:k8s2 --overwrite=true
-minikube kubectl -- apply -f k8s/web.yaml
+minikube kubectl -- apply -f k8s/web/web.yaml
 minikube kubectl -- rollout restart deployment/web
 minikube kubectl -- rollout status deployment/web --timeout=180s
 minikube kubectl -- apply -f k8s/postgres.yaml
@@ -180,4 +181,8 @@ minikube kubectl -- -n monitoring create secret generic alertmanager-telegram \
 helm upgrade --install alerting vm/victoria-metrics-alert --version 0.51.0 \
   -n monitoring -f k8s/victoria-metrics-alert-values.yaml --wait
 minikube kubectl -- -n monitoring get pods
+```
+
+```bash
+minikube kubectl -- -n monitoring port-forward svc/alerting-victoria-metrics-alert-server 8880:8880
 ```
