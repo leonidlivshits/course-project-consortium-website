@@ -1,6 +1,8 @@
 server:
   datasource:
     url: http://vms-victoria-metrics-single-server.monitoring.svc:8428
+  extraArgs:
+    external.url: http://127.0.0.1:8880
   config:
     alerts:
       groups:
@@ -14,14 +16,37 @@ server:
                 severity: critical
               annotations:
                 summary: Сайт недоступен
-                description: Проверка /api/health через frontend не проходит.
+                description: Проверка сайта не проходит уже минуту.
+            - alert: ConsortiumFrontendProbeMissing
+              expr: absent_over_time(probe_success{job="frontend-probe"}[2m])
+              for: 1m
+              labels:
+                severity: warning
+              annotations:
+                summary: Нет данных о доступности сайта
+            - alert: ConsortiumFlaskMetricsMissing
+              expr: |
+                label_set(
+                  absent_over_time(flask_http_request_duration_seconds_count{app="web",url_rule="/api/health"}[2m]),
+                  "metric", "flask_http_request_duration_seconds_count"
+                )
+                or
+                label_set(
+                  absent_over_time(consortium_searches_total{app="web"}[2m]),
+                  "metric", "consortium_searches_total"
+                )
+              for: 1m
+              labels:
+                severity: warning
+              annotations:
+                summary: '{{ if eq $labels.metric "consortium_searches_total" }}Нет метрики поиска{{ else }}Нет HTTP-метрик Flask{{ end }}'
             - alert: ConsortiumSearchFailures
               expr: |
                 (
-                  sum(increase(consortium_searches_total{app="web"}[5m]))
+                  1 - sum(increase(consortium_searches_total{app="web"}[5m]))
                   /
-                  sum(increase(flask_http_request_duration_seconds_count{app="web",method="GET",url_rule="/api/search"}[5m]))
-                ) < 0.8
+                  clamp_min(sum(increase(flask_http_request_duration_seconds_count{app="web",method="GET",url_rule="/api/search"}[5m])), 1)
+                ) > 0.20
                 and
                 sum(increase(flask_http_request_duration_seconds_count{app="web",method="GET",url_rule="/api/search"}[5m])) >= 10
               for: 30s
@@ -29,23 +54,37 @@ server:
                 severity: warning
               annotations:
                 summary: Много неудачных поисков
-                description: За пять минут выполнено не менее десяти поисков, успешных меньше 80%.
+                description: За последние пять минут {{ $value | humanizePercentage }} запросов поиска завершились ошибкой. Порог 20%.
             - alert: ConsortiumFlaskServerErrors
-              expr: sum(increase(flask_http_request_duration_seconds_count{app="web",status=~"5.."}[5m])) >= 3
+              expr: |
+                (
+                  (sum(increase(flask_http_request_duration_seconds_count{app="web",url_rule!~"/api/(health|live)",status=~"5.."}[5m])) or vector(0))
+                  /
+                  clamp_min(sum(increase(flask_http_request_duration_seconds_count{app="web",url_rule!~"/api/(health|live)"}[5m])), 1)
+                ) > 0.05
+                and
+                sum(increase(flask_http_request_duration_seconds_count{app="web",url_rule!~"/api/(health|live)"}[5m])) >= 10
               for: 30s
               labels:
                 severity: critical
               annotations:
                 summary: Ошибки Flask
-                description: За последние пять минут сервер вернул не менее трёх ответов 5xx.
+                description: За последние пять минут сервер ответил кодом 5xx на {{ $value | humanizePercentage }} запросов. Порог 5%.
             - alert: ConsortiumFlaskNotFoundBurst
-              expr: sum(increase(flask_http_request_duration_seconds_count{app="web",status="404"}[5m])) >= 5
+              expr: |
+                (
+                  (sum(increase(flask_http_request_duration_seconds_count{app="web",url_rule!~"/api/(health|live)",status="404"}[5m])) or vector(0))
+                  /
+                  clamp_min(sum(increase(flask_http_request_duration_seconds_count{app="web",url_rule!~"/api/(health|live)"}[5m])), 1)
+                ) > 0.20
+                and
+                sum(increase(flask_http_request_duration_seconds_count{app="web",url_rule!~"/api/(health|live)"}[5m])) >= 10
               for: 30s
               labels:
                 severity: warning
               annotations:
                 summary: Много ответов 404
-                description: За последние пять минут сервер вернул не менее пяти ответов 404.
+                description: За последние пять минут сервер ответил кодом 404 на {{ $value | humanizePercentage }} запросов. Порог 20%.
 
 alertmanager:
   enabled: true
@@ -72,5 +111,13 @@ alertmanager:
             send_resolved: true
             parse_mode: ""
             message: |
-              {{ .Status }}: {{ .CommonLabels.alertname }}
-              {{ .CommonAnnotations.summary }}
+              {{ range .Alerts -}}
+              {{ .Status }}: {{ .Labels.alertname }}
+              {{ .Annotations.summary }}
+              {{ if and (eq .Status "firing") .Annotations.description -}}
+              {{ .Annotations.description }}
+              {{ end -}}
+              Алерт: {{ .GeneratorURL }}
+
+              {{ end -}}
+              Дашборд: http://127.0.0.1:3300/d/consortium-app

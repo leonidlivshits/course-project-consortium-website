@@ -24,8 +24,7 @@ k rollout status deployment/web --timeout=180s
 eg() { minikube kubectl -- -n envoy-gateway-system "$@"; }
 selector=gateway.envoyproxy.io/owning-gateway-namespace=default,gateway.envoyproxy.io/owning-gateway-name=consortium
 eg wait --for=condition=Available deployment -l "$selector" --timeout=180s
-svc=$(eg get svc -l "$selector" -o jsonpath='{.items[0].metadata.name}')
-eg port-forward "svc/$svc" 18880:80
+eg port-forward svc/consortium-gateway 18880:80
 ```
 
 в первом терминале
@@ -91,4 +90,45 @@ k logs -l app=web-v2 --prefix --since-time="$start" --tail=-1 | grep -F '"http.r
 
 ```bash
 switch rolling
+```
+
+## Балансировка
+
+```bash
+profile=consortium-deploy-check
+minikube start -p "$profile" --driver=docker --keep-context
+k() { minikube -p "$profile" kubectl -- --context="$profile" "$@"; }
+k -n default apply -k k8s/deploy-strategies
+k -n default rollout status deployment/web-v1 --timeout=180s
+k -n default rollout status deployment/web-v2 --timeout=180s
+k -n default wait --for=condition=Programmed gateway/consortium --timeout=180s
+k -n envoy-gateway-system port-forward svc/consortium-gateway 18880:80
+```
+
+### Замер
+
+```bash
+responses=$(TRAFFIC_ROUTE=canary-90-10 bash k8s/deploy-strategies/traffic.sh 200) &&
+  test "$(wc -l <<< "$responses")" -eq 200 &&
+  awk '{print $3}' <<< "$responses" | sort | uniq -c
+```
+
+### Сборка yaml
+
+```bash
+kubectl kustomize k8s/deploy-strategies
+```
+
+## Мониторинг через Envoy
+
+```bash
+profile=consortium-deploy-check
+k() { minikube -p "$profile" kubectl -- --context="$profile" "$@"; }
+k -n default apply -f k8s/blackbox-exporter.yaml
+k -n default rollout status deployment/blackbox-exporter --timeout=180s
+probe=http://consortium-gateway.envoy-gateway-system.svc:80/api/health
+helm --kube-context "$profile" upgrade --install vms vm/victoria-metrics-single --version 0.49.0 \
+  -n monitoring --create-namespace -f k8s/victoria-metrics-values.yaml \
+  --set-string 'server.env[0].name=FRONTEND_PROBE_URL' \
+  --set-string "server.env[0].value=$probe" --wait
 ```
